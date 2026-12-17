@@ -1,5 +1,10 @@
 
-import { MongoClient, Db, Collection, Document } from "mongodb";
+import {
+  MongoClient,
+  Db,
+  Collection,
+  Document
+} from "mongodb";
 
 // ------------------------------------
 // MongoDB global connection cache
@@ -15,15 +20,26 @@ const globalForMongo = globalThis as typeof globalThis & MongoGlobal;
 // Environment configuration
 // ------------------------------------
 
-const uri = process.env.MONGODB_URI;
+// Validate URI and explicitly make its type string
+const mongoUri: string = (() => {
+  const value = process.env.MONGODB_URI;
+
+  if (!value || value.trim() === "") {
+    throw new Error(
+      "MONGODB_URI is missing. Please configure your environment variables."
+    );
+  }
+
+  return value;
+})();
+
 const dbName = process.env.MONGODB_DB || "loandesk";
-
-if (!uri) {
-  throw new Error(
-    "Please add MONGODB_URI to your environment."
-  );
+if (!mongoUri) {
+  throw new Error("MONGODB_URI is missing");
 }
-
+if (!dbName) {
+  throw new Error("MONGODB_DB is missing");
+}
 // ------------------------------------
 // MongoDB client configuration
 // ------------------------------------
@@ -43,27 +59,49 @@ const clientOptions = {
 // ------------------------------------
 
 export async function connectMongo(): Promise<MongoClient> {
-  if (!globalForMongo.mongoClientPromise) {
+  let promise = globalForMongo.mongoClientPromise;
+
+  if (!promise) {
     console.log("Connecting to MongoDB Atlas...");
 
-    const client = new MongoClient(uri, clientOptions);
+    promise = (async (): Promise<MongoClient> => {
+      let lastError: unknown;
 
-    globalForMongo.mongoClientPromise = client
-      .connect()
-      .then((connectedClient) => {
-        console.log("MongoDB Atlas connected successfully!");
-        return connectedClient;
-      })
-      .catch((error) => {
-        console.error("MongoDB connection failed:", error);
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const client = new MongoClient(mongoUri, clientOptions);
 
-        globalForMongo.mongoClientPromise = undefined;
+        try {
+          const connectedClient = await client.connect();
 
-        throw error;
-      });
+          console.log("MongoDB Atlas connected successfully!");
+
+          return connectedClient;
+        } catch (error) {
+          lastError = error;
+
+          await client.close().catch(() => {});
+
+          if (attempt < 2) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, 500)
+            );
+          }
+        }
+      }
+
+      throw lastError;
+    })().catch((error) => {
+      console.error("MongoDB connection failed:", error);
+
+      globalForMongo.mongoClientPromise = undefined;
+
+      throw error;
+    });
+
+    globalForMongo.mongoClientPromise = promise;
   }
 
-  return globalForMongo.mongoClientPromise;
+  return promise;
 }
 
 // ------------------------------------
@@ -72,6 +110,7 @@ export async function connectMongo(): Promise<MongoClient> {
 
 export async function getDatabase(): Promise<Db> {
   const client = await connectMongo();
+
   return client.db(dbName);
 }
 
@@ -103,9 +142,7 @@ export async function accountCollection(): Promise<
 > {
   const database = await getDatabase();
 
-  const collection = database.collection("accounts");
-
-  return collection;
+  return database.collection("accounts");
 }
 
 // ------------------------------------
@@ -131,4 +168,5 @@ export async function checkMongoConnection() {
       message: "MongoDB connection failed"
     };
   }
-}
+  }
+
